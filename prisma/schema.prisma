@@ -1,0 +1,446 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// Enums (14-Day MVP Locked Scope)
+// ============================================================================
+
+enum PlatformRole {
+  USER
+  OPS_ADMIN
+  SUPER_ADMIN
+}
+
+enum StoreStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum ProductStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum OrderSource {
+  STOREFRONT
+  AI_PLUGIN
+}
+
+enum PaymentMethod {
+  COD
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  DISPATCHED
+  DELIVERED
+  CANCELLED_BY_CUSTOMER
+  CANCELLED_BY_MERCHANT
+  NOT_DELIVERED_DISPUTED
+}
+
+enum ReviewOutcomeTag {
+  VERIFIED_DELIVERED
+  VERIFIED_NOT_DELIVERED
+  VERIFIED_CANCELLED_BY_MERCHANT
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+// ============================================================================
+// 1. Users (Unified Customer + Merchant + Admin Account)
+// ============================================================================
+
+model User {
+  id             String       @id @default(cuid())
+  authProviderId String       @unique @map("auth_provider_id")
+  email          String       @unique
+  fullName       String?      @map("full_name")
+  phone          String?
+  platformRole   PlatformRole @default(USER) @map("platform_role")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  ownedStores      Store[]           @relation("StoreOwner")
+  storeCustomers   StoreCustomer[]
+  cart             Cart?
+  checkoutSessions CheckoutSession[]
+  orders           Order[]
+  reviews          Review[]
+  reportedProducts ProductReport[]   @relation("ReportAuthor")
+  resolvedReports  ProductReport[]   @relation("ReportResolver")
+
+  @@map("users")
+}
+
+// ============================================================================
+// 2. Stores (Multi-Tenant Root Entity)
+// ============================================================================
+
+model Store {
+  id                 String      @id @default(cuid())
+  ownerUserId        String      @map("owner_user_id")
+  name               String
+  slug               String      @unique
+  status             StoreStatus @default(ACTIVE)
+  aiVerified         Boolean     @default(false) @map("ai_verified")
+  allowGuestCheckout Boolean     @default(true) @map("allow_guest_checkout")
+  flatShippingFeePkr Int         @default(0) @map("flat_shipping_fee_pkr")
+  city               String
+  logoUrl            String?     @map("logo_url")
+  bannerUrl          String?     @map("banner_url")
+  primaryColor       String      @default("#111827") @map("primary_color")
+  bio                String?
+  contactInfo        String?     @map("contact_info")
+  returnPolicy       String?     @map("return_policy")
+  shippingPolicy     String?     @map("shipping_policy")
+  ratingAvg          Decimal     @default(0) @map("rating_avg") @db.Decimal(3, 2)
+  reviewCount        Int         @default(0) @map("review_count")
+  fulfillmentRate    Decimal     @default(100) @map("fulfillment_rate") @db.Decimal(5, 2)
+  createdAt          DateTime    @default(now()) @map("created_at")
+  updatedAt          DateTime    @updatedAt @map("updated_at")
+
+  owner            User              @relation("StoreOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  collections      StoreCollection[]
+  products         Product[]
+  variants         ProductVariant[]
+  images           ProductImage[]
+  storeCustomers   StoreCustomer[]
+  cartItems        CartItem[]
+  checkoutSessions CheckoutSession[]
+  orders           Order[]
+  orderItems       OrderItem[]
+  reviews          Review[]
+  reports          ProductReport[]
+
+  @@index([ownerUserId])
+  @@index([status, aiVerified])
+  @@map("stores")
+}
+
+// ============================================================================
+// 3. Pockify Master Categories (Admin-Managed Global Taxonomy)
+// ============================================================================
+
+model MasterCategory {
+  id        String   @id @default(cuid())
+  parentId  String?  @map("parent_id")
+  name      String
+  slug      String   @unique
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  parent   MasterCategory?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children MasterCategory[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+  @@map("master_categories")
+}
+
+// ============================================================================
+// 4. Store Collections (Merchant Custom Collections)
+// ============================================================================
+
+model StoreCollection {
+  id        String   @id @default(cuid())
+  storeId   String   @map("store_id")
+  name      String
+  slug      String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  store    Store               @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  products ProductCollection[]
+
+  @@unique([storeId, slug])
+  @@index([storeId])
+  @@map("store_collections")
+}
+
+model ProductCollection {
+  productId    String @map("product_id")
+  collectionId String @map("collection_id")
+  storeId      String @map("store_id")
+
+  product    Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  collection StoreCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  @@id([productId, collectionId])
+  @@index([storeId])
+  @@map("product_collections")
+}
+
+// ============================================================================
+// 5. Products, Single-Level Variants & Images (Strict store_id Isolation)
+// ============================================================================
+
+model Product {
+  id                String        @id @default(cuid())
+  storeId           String        @map("store_id")
+  masterCategoryId  String        @map("master_category_id")
+  title             String
+  slug              String
+  description       String
+  searchTags        String[]      @default([]) @map("search_tags")
+  basePricePkr      Int           @map("base_price_pkr")
+  compareAtPricePkr Int?          @map("compare_at_price_pkr")
+  status            ProductStatus @default(DRAFT)
+  aiEnabled         Boolean       @default(false) @map("ai_enabled")
+  lowStockThreshold Int           @default(5) @map("low_stock_threshold")
+  ratingAvg         Decimal       @default(0) @map("rating_avg") @db.Decimal(3, 2)
+  reviewCount       Int           @default(0) @map("review_count")
+  takedownReason    String?       @map("takedown_reason")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  store          Store               @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  masterCategory MasterCategory      @relation(fields: [masterCategoryId], references: [id], onDelete: Restrict)
+  collections    ProductCollection[]
+  variants       ProductVariant[]
+  images         ProductImage[]
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  reviews        Review[]
+  reports        ProductReport[]
+
+  @@unique([storeId, slug])
+  @@index([storeId, status])
+  @@index([masterCategoryId, status, aiEnabled])
+  @@map("products")
+}
+
+model ProductVariant {
+  id            String   @id @default(cuid())
+  productId     String   @map("product_id")
+  storeId       String   @map("store_id")
+  optionName    String?  @map("option_name")
+  optionValue   String?  @map("option_value")
+  sku           String?
+  pricePkr      Int      @map("price_pkr")
+  stockQuantity Int      @default(0) @map("stock_quantity")
+  isDefault     Boolean  @default(false) @map("is_default")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  store      Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  @@index([productId])
+  @@index([storeId])
+  @@map("product_variants")
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  storeId   String   @map("store_id")
+  url       String
+  isCover   Boolean  @default(false) @map("is_cover")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([storeId])
+  @@map("product_images")
+}
+
+// ============================================================================
+// 6. Store Customers (Guest & Registered Shoppers Scoped Per Store)
+// ============================================================================
+
+model StoreCustomer {
+  id             String   @id @default(cuid())
+  storeId        String   @map("store_id")
+  userId         String?  @map("user_id")
+  name           String
+  phone          String
+  email          String?
+  defaultAddress String   @map("default_address")
+  city           String
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  store  Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  orders Order[]
+
+  @@index([storeId])
+  @@index([userId])
+  @@map("store_customers")
+}
+
+// ============================================================================
+// 7. Persistent Customer Cart & Signed MCP Checkout Sessions
+// ============================================================================
+
+model Cart {
+  id        String   @id @default(cuid())
+  userId    String   @unique @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String   @map("cart_id")
+  storeId   String   @map("store_id")
+  productId String   @map("product_id")
+  variantId String   @map("variant_id")
+  quantity  Int
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  cart    Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  store   Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, variantId])
+  @@index([storeId])
+  @@map("cart_items")
+}
+
+model CheckoutSession {
+  id        String      @id @default(cuid())
+  tokenHash String      @unique @map("token_hash")
+  userId    String      @map("user_id")
+  storeId   String      @map("store_id")
+  source    OrderSource @default(AI_PLUGIN)
+  expiresAt DateTime    @map("expires_at")
+  usedAt    DateTime?   @map("used_at")
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([userId, storeId])
+  @@map("checkout_sessions")
+}
+
+// ============================================================================
+// 8. COD Orders & Snapshotted Order Items
+// ============================================================================
+
+model Order {
+  id                      String        @id @default(cuid())
+  orderNumber             String        @unique @map("order_number")
+  storeId                 String        @map("store_id")
+  userId                  String?       @map("user_id")
+  storeCustomerId         String        @map("store_customer_id")
+  orderSource             OrderSource   @default(STOREFRONT) @map("order_source")
+  paymentMethod           PaymentMethod @default(COD) @map("payment_method")
+  status                  OrderStatus   @default(PENDING)
+  subtotalPkr             Int           @map("subtotal_pkr")
+  shippingFeePkr          Int           @map("shipping_fee_pkr")
+  totalPkr                Int           @map("total_pkr")
+  shippingAddressSnapshot Json          @map("shipping_address_snapshot")
+  createdAt               DateTime      @default(now()) @map("created_at")
+  updatedAt               DateTime      @updatedAt @map("updated_at")
+
+  store         Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  storeCustomer StoreCustomer @relation(fields: [storeCustomerId], references: [id], onDelete: Restrict)
+  items         OrderItem[]
+  reviews       Review[]
+
+  @@index([storeId, status])
+  @@index([userId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                   String  @id @default(cuid())
+  orderId              String  @map("order_id")
+  storeId              String  @map("store_id")
+  productId            String  @map("product_id")
+  variantId            String  @map("variant_id")
+  productTitleSnapshot String  @map("product_title_snapshot")
+  variantLabelSnapshot String? @map("variant_label_snapshot")
+  unitPricePkrSnapshot Int     @map("unit_price_pkr_snapshot")
+  quantity             Int
+  lineTotalPkr         Int     @map("line_total_pkr")
+
+  order   Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  store   Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  review  Review?
+
+  @@index([orderId])
+  @@index([storeId])
+  @@map("order_items")
+}
+
+// ============================================================================
+// 9. Verified-Buyer Reviews & Product Moderation Reports
+// ============================================================================
+
+model Review {
+  id              String           @id @default(cuid())
+  productId       String           @map("product_id")
+  storeId         String           @map("store_id")
+  orderId         String           @map("order_id")
+  orderItemId     String           @unique @map("order_item_id")
+  userId          String           @map("user_id")
+  rating          Int
+  comment         String
+  orderOutcomeTag ReviewOutcomeTag @map("order_outcome_tag")
+  createdAt       DateTime         @default(now()) @map("created_at")
+
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([storeId])
+  @@map("reviews")
+}
+
+model ProductReport {
+  id                String       @id @default(cuid())
+  productId         String       @map("product_id")
+  storeId           String       @map("store_id")
+  reporterUserId    String       @map("reporter_user_id")
+  reason            String
+  status            ReportStatus @default(OPEN)
+  resolvedByAdminId String?      @map("resolved_by_admin_id")
+  resolutionNotes   String?      @map("resolution_notes")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  product         Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  store           Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  reporter        User    @relation("ReportAuthor", fields: [reporterUserId], references: [id], onDelete: Cascade)
+  resolvedByAdmin User?   @relation("ReportResolver", fields: [resolvedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([storeId])
+  @@map("product_reports")
+}
