@@ -1,22 +1,25 @@
 import { prisma } from "@/db";
 import { UnauthorizedError } from "@/lib/errors";
-import { verifyMcpCustomerToken } from "@/mcp/token";
+import { getMcpResourceUrl, verifyMcpCustomerToken } from "@/mcp/token";
 import { PlatformRole } from "@prisma/client";
 
 export interface McpAuthContext {
-  /** Verified Pockify user ID when a valid Customer token is provided; null for public Progressive Auth calls. */
+  /** Verified Pockify user ID when a valid OAuth 2.1 / Customer token is provided; null otherwise. */
   userId: string | null;
   rawToken: string | null;
 }
 
+function resolveRequestOrigin(request: Request): string | undefined {
+  const host = request.headers.get("host");
+  const proto = request.headers.get("x-forwarded-proto") || "https";
+  return host ? `${proto}://${host}` : undefined;
+}
+
 /**
- * Progressive Auth extractor for `/mcp/v1`:
- * - Public tools (#1–#6) work when `userId` is null.
- * - Personal tools (#7–#9) call `requireMcpCustomer(ctx)` which enforces a verified token.
- *
- * Accepts either:
- * 1. Signed Pockify Customer MCP Bearer token (`pkf_mcp_...`, generated in `/account`), OR
- * 2. Neon Auth session token validated against `NEON_AUTH_BASE_URL/get-session`.
+ * Extracts and verifies the Bearer token on `/mcp/v1` with RFC 8707 audience enforcement.
+ * Supports:
+ * 1. OAuth 2.1 / Pockify signed access tokens (`pkf_mcp_...`) bound to this MCP server's audience.
+ * 2. Neon Auth session tokens validated against `NEON_AUTH_BASE_URL/get-session`.
  */
 export async function extractMcpAuthContext(
   request: Request
@@ -31,8 +34,9 @@ export async function extractMcpAuthContext(
     return { userId: null, rawToken: null };
   }
 
-  // Path 1: Signed Pockify MCP Customer Token
-  const verifiedUserId = verifyMcpCustomerToken(token);
+  // Path 1: OAuth 2.1 / Signed Pockify MCP Access Token (with RFC 8707 aud validation)
+  const expectedAudience = getMcpResourceUrl(resolveRequestOrigin(request));
+  const verifiedUserId = verifyMcpCustomerToken(token, expectedAudience);
   if (verifiedUserId) {
     const exists = await prisma.user.findUnique({
       where: { id: verifiedUserId },
@@ -83,7 +87,7 @@ export async function extractMcpAuthContext(
 export function requireMcpCustomer(ctx: McpAuthContext): string {
   if (!ctx.userId) {
     throw new UnauthorizedError(
-      "Customer authentication is required for cart, checkout, and order status tools. Sign in to Pockify (/account) and attach your Bearer token."
+      "Customer authentication is required for cart, checkout, and order status tools."
     );
   }
   return ctx.userId;

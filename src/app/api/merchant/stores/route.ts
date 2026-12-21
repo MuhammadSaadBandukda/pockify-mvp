@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/services/auth.service";
 import { createStoreForOwner, listOwnedStores } from "@/services/store.service";
+import { attachSubdomainToVercel } from "@/services/vercel-domain.service";
 import { handleApiError } from "@/lib/api";
 
 export async function GET() {
@@ -18,7 +19,8 @@ export async function POST(request: NextRequest) {
     const user = await requireUser();
     const body = await request.json();
     const store = await createStoreForOwner(user.id, body);
-    return NextResponse.json({ store }, { status: 201 });
+    const domainProvisioning = await attachSubdomainToVercel(store.slug);
+    return NextResponse.json({ store, domainProvisioning }, { status: 201 });
   } catch (err) {
     return handleApiError(err);
   }

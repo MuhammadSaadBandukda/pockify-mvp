@@ -11,11 +11,13 @@ import { resolveHost } from "@/lib/subdomains";
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Never rewrite internal Next assets, API routes, or the Remote MCP endpoint
+  // Never rewrite internal Next assets, API routes, OAuth endpoints, or Remote MCP
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
     pathname.startsWith("/mcp") ||
+    pathname.startsWith("/.well-known") ||
+    pathname.startsWith("/oauth") ||
     pathname === "/favicon.ico"
   ) {
     return NextResponse.next();

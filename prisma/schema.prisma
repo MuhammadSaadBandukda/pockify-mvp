@@ -82,6 +82,7 @@ model User {
   reviews          Review[]
   reportedProducts ProductReport[]   @relation("ReportAuthor")
   resolvedReports  ProductReport[]   @relation("ReportResolver")
+  oauthAuthCodes   OAuthAuthCode[]
 
   @@map("users")
 }
@@ -443,4 +444,38 @@ model ProductReport {
   @@index([status])
   @@index([storeId])
   @@map("product_reports")
+}
+
+// ============================================================================
+// 10. MCP OAuth 2.1 (CIMD + DCR Fallback + PKCE S256 Auth Codes)
+// ============================================================================
+
+model OAuthClient {
+  id           String   @id @default(cuid())
+  clientId     String   @unique @map("client_id")
+  clientName   String   @map("client_name")
+  redirectUris String[] @map("redirect_uris")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("oauth_clients")
+}
+
+model OAuthAuthCode {
+  id                  String    @id @default(cuid())
+  codeHash            String    @unique @map("code_hash")
+  clientId            String    @map("client_id")
+  userId              String    @map("user_id")
+  redirectUri         String    @map("redirect_uri")
+  codeChallenge       String    @map("code_challenge")
+  codeChallengeMethod String    @default("S256") @map("code_challenge_method")
+  resource            String?
+  expiresAt           DateTime  @map("expires_at")
+  usedAt              DateTime? @map("used_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+  @@index([userId])
+  @@map("oauth_auth_codes")
 }

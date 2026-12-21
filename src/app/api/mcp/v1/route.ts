@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { extractMcpAuthContext } from "@/mcp/auth";
 import { checkMcpRateLimit, getClientIp } from "@/mcp/rate-limit";
 import { createPockifyMcpServer } from "@/mcp/server";
+import { getAppOrigin } from "@/lib/constants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,7 +13,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, Accept, mcp-session-id, mcp-protocol-version",
-  "Access-Control-Expose-Headers": "mcp-session-id",
+  "Access-Control-Expose-Headers": "mcp-session-id, WWW-Authenticate",
 };
 
 function withCors(response: Response): Response {
@@ -25,6 +26,18 @@ function withCors(response: Response): Response {
     statusText: response.statusText,
     headers,
   });
+}
+
+function resolveOrigin(request: NextRequest): string {
+  const host = request.headers.get("host");
+  const proto = request.headers.get("x-forwarded-proto") || "https";
+  return host ? `${proto}://${host}` : getAppOrigin();
+}
+
+function requireAuthAtConnect(): boolean {
+  // Default true so Claude / ChatGPT / MCP Inspector automatically discover OAuth 2.1
+  // and open the native "Sign in to Pockify" login screen. Set to "false" for public-only mode.
+  return process.env.MCP_REQUIRE_AUTH_AT_CONNECT !== "false";
 }
 
 async function handleMcpRequest(request: NextRequest): Promise<Response> {
@@ -50,10 +63,30 @@ async function handleMcpRequest(request: NextRequest): Promise<Response> {
   }
 
   const authCtx = await extractMcpAuthContext(request);
+
+  if (requireAuthAtConnect() && !authCtx.userId) {
+    const origin = resolveOrigin(request);
+    const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource`;
+
+    return NextResponse.json(
+      {
+        error: "unauthorized",
+        error_description:
+          "Sign in with your Pockify account via OAuth 2.1 to connect to this MCP server.",
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          "WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}"`,
+        },
+      }
+    );
+  }
+
   const server = createPockifyMcpServer(authCtx);
 
   // Stateless mode (sessionIdGenerator: undefined) is required for Vercel serverless
-  // because consecutive requests may land on different function instances.
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
